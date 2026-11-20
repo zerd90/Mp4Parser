@@ -16,16 +16,20 @@
     (ImGuiTableFlags_Resizable | ImGuiTableFlags_Reorderable | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Borders \
      | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX)
 
-// One opened MP4 file: parse data + per-file UI. Prepared for multi-tab ownership.
+// One opened MP4 file: parse data + per-file UI.
 class Mp4FileSession
 {
 public:
     Mp4FileSession();
     ~Mp4FileSession();
 
+    uint64_t           sessionId() const { return mSessionId; }
     Mp4ParseData      &parseData() { return *mParseData; }
     VideoStreamInfo   &videoStreamInfo() { return mVideoStreamInfo; }
     const std::string &curFilePath() const { return mParseData->curFilePath; }
+    bool               isEmpty() const;
+    std::string        displayName() const; // filename or "Untitled"
+    std::string        tabLabel() const;    // displayName + ##sessionId for ImGui
 
     void startParse(const std::string &filePath);
     void reset();
@@ -65,11 +69,16 @@ private:
     int updateData(int type, size_t trackIdx, size_t itemIdx);
 
 private:
+    static uint64_t sNextSessionId;
+
+    uint64_t                      mSessionId = 0;
+    std::string                   mIdSuffix; // "##<sessionId>" for ImGui identity
     std::shared_ptr<Mp4ParseData> mParseData = std::make_shared<Mp4ParseData>();
 
-    ImGuiID mDockId      = 0;
-    ImGuiID mDockIdLeft  = 0;
-    ImGuiID mDockIdRight = 0;
+    ImGuiID mDockId           = 0;
+    ImGuiID mDockIdLeft       = 0;
+    ImGuiID mDockIdRight      = 0;
+    bool    mInitialFocusDone = false;
 
     ImGui::IImGuiWindow mInfoWindow;
 

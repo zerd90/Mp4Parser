@@ -878,18 +878,17 @@ void Mp4FileSession::updateChunksTable()
 
 void Mp4FileSession::showMp4InfoTab()
 {
-
     if (mDockId == 0)
     {
-        mDockId = ImGui::GetID("Mp4InfoDockSpace");
+        mDockId = ImGui::GetID(("Mp4InfoDockSpace" + mIdSuffix).c_str());
     }
 
     ImGui::DockSpace(mDockId, {0, 0}, ImGuiDockNodeFlags_AutoHideTabBar);
     splitDock(mDockId, ImGuiDir_Left, 0.3f, &mDockIdLeft, &mDockIdRight);
 
     ImGui::SetNextWindowDockID(mDockIdLeft);
-    ImGui::Begin("Leading", nullptr);
-    ImGui::BeginTabBar("Leadings", ImGuiTabBarFlags_FittingPolicyResizeDown);
+    ImGui::Begin(("Leading" + mIdSuffix).c_str(), nullptr);
+    ImGui::BeginTabBar(("Leadings" + mIdSuffix).c_str(), ImGuiTabBarFlags_FittingPolicyResizeDown);
 
     if (ImGui::IsKeyPressed(ImGuiKey_F) && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) && mFocusOn == FOCUS_ON_BOXES)
         set_all_open_state(mVirtFileBox.get(), mSomeTreeNodeOpened);
@@ -902,12 +901,11 @@ void Mp4FileSession::showMp4InfoTab()
     ImGui::SetNextWindowDockID(mDockIdRight);
     mInfoWindow.show();
 
-    static int start_phase = 1;
-    if (start_phase)
+    if (!mInitialFocusDone)
     {
         Z_INFO("set focus\n");
         ImGui::SetWindowFocus("Boxes");
-        start_phase = 0;
+        mInitialFocusDone = true;
     }
 }
 
@@ -935,7 +933,6 @@ void Mp4FileSession::reset()
     mDataViewer.setUserData(nullptr);
     mDataViewer.close();
 
-    ImGui::setApplicationTitle("Mp4 Parser");
     setStatus("");
     setParseProgress(false);
 }
@@ -995,7 +992,7 @@ void Mp4FileSession::ShowInfoView()
         {
             if (mCurrTrackSelect < (int)parseData().tracksInfo.size())
             {
-                ImGui::BeginTabBar("Informations", ImGuiTabBarFlags_FittingPolicyResizeDown);
+                ImGui::BeginTabBar(("Informations" + mIdSuffix).c_str(), ImGuiTabBarFlags_FittingPolicyResizeDown);
 
                 if (ImGui::BeginTabItem("Sample Info"))
                 {
@@ -1213,10 +1210,21 @@ void Mp4FileSession::startParse(const std::string &file_path)
     setParseProgress(true, 0.f);
 }
 
+uint64_t Mp4FileSession::sNextSessionId = 1;
+
 Mp4FileSession::Mp4FileSession() : mInfoWindow("Information")
 {
+    mSessionId = sNextSessionId++;
+    mIdSuffix  = "##" + std::to_string(mSessionId);
+
+    mInfoWindow.setTitle("Information" + mIdSuffix);
+    mBoxBinaryViewer.setTitle("Box Data##Binary" + mIdSuffix);
+    mDataViewer.setTitle("Binary Data##Data" + mIdSuffix);
+
     mVideoStreamInfo.setParseData(mParseData);
+    mVideoStreamInfo.setUiIdSuffix(mIdSuffix);
     mVideoStreamInfo.setStatusCallback([this](const std::string &status, ImU32 color) { setStatus(status, color); });
+    mVideoStreamInfo.setImageSampleType(getAppConfigure().imageSampleType);
 
     mParseData->onFrameParsed = [this](unsigned int trackIdx, int frameIdx, H26X_FRAME_TYPE_E frameType)
     { mVideoStreamInfo.updateFrameInfo(trackIdx, frameIdx, frameType); };
@@ -1233,6 +1241,26 @@ Mp4FileSession::~Mp4FileSession()
     mVideoStreamInfo.cancelDecode();
     mParseData->clear();
     mVideoStreamInfo.resetData();
+}
+
+bool Mp4FileSession::isEmpty() const
+{
+    return mParseData->curFilePath.empty() && mParseData->toParseFilePath.empty() && !mParseData->isRunning()
+        && !mParseData->dataAvailable;
+}
+
+std::string Mp4FileSession::displayName() const
+{
+    if (!mParseData->curFilePath.empty())
+        return getProperFilePathForStatus(mParseData->curFilePath);
+    if (!mParseData->toParseFilePath.empty())
+        return getProperFilePathForStatus(mParseData->toParseFilePath);
+    return "Untitled";
+}
+
+std::string Mp4FileSession::tabLabel() const
+{
+    return displayName() + mIdSuffix;
 }
 
 void Mp4FileSession::setStatus(const std::string &status, ImU32 color)
@@ -1281,12 +1309,6 @@ void Mp4FileSession::tick()
             if (parseData().dataAvailable)
             {
                 resetFileInfo();
-                string   filePathStr = parseData().getParser()->getFilePath();
-                fs::path filePath(filePathStr); // use local encode file path, not utf8
-                string   newTitle = filePath.filename().string();
-                newTitle          = localToUtf8(newTitle);
-                ImGui::setApplicationTitle(newTitle);
-
                 parseData().startParse(OPERATION_PARSE_FRAME_TYPE);
                 setStatus(combineString("Parse ", getProperFilePathForStatus(parseData().curFilePath),
                                         " Done, Extracting type of every frame..."));
@@ -1314,16 +1336,16 @@ void Mp4FileSession::tick()
 
 void Mp4FileSession::render()
 {
-    ImGui::BeginTabBar("Different Infos", ImGuiTabBarFlags_FittingPolicyResizeDown);
+    ImGui::BeginTabBar(("Different Infos" + mIdSuffix).c_str(), ImGuiTabBarFlags_FittingPolicyResizeDown);
 
-    if (ImGui::BeginTabItem("Mp4Info"))
+    if (ImGui::BeginTabItem(("Mp4Info" + mIdSuffix).c_str()))
     {
         showMp4InfoTab();
         mDataViewer.show();
         ImGui::EndTabItem();
     }
 
-    if (ImGui::BeginTabItem("Video Stream"))
+    if (ImGui::BeginTabItem(("Video Stream" + mIdSuffix).c_str()))
     {
         mVideoStreamInfo.show();
 

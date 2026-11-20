@@ -49,6 +49,7 @@ public:
     virtual ~VideoStreamInfo();
     void setParseData(std::shared_ptr<Mp4ParseData> parseData);
     void setStatusCallback(std::function<void(const std::string &status, ImU32 color)> callback);
+    void setUiIdSuffix(const std::string &suffix);
     bool show();
     void resetData();
     void cancelDecode();

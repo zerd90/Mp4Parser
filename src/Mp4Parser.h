@@ -27,12 +27,19 @@ protected:
     void initSettingsWindowInternal() override;
 
 private:
-    void openFile(const std::string &file);
+    void            openFiles(const std::vector<std::string> &files);
+    void            clearAllSessions();
+    void            removeEmptySessions();
+    void            ensureBlankIfEmpty();
+    void            closeSessionAt(size_t index);
+    Mp4FileSession *activeSession();
 
 private:
-    std::string mToParseFile;
-
-    std::unique_ptr<Mp4FileSession> mFileSession;
+    std::vector<std::string>                     mPendingFiles;
+    std::vector<std::unique_ptr<Mp4FileSession>> mSessions;
+    size_t                                       mActiveSession  = 0;
+    bool                                         mForceSelectTab = false;
+    std::string                                  mLastOpenDir;
 
     std::vector<std::pair<int, std::string>> mHWTypeItems = {
         {-1, "Off" },

@@ -611,6 +611,12 @@ void VideoStreamInfo::setStatusCallback(std::function<void(const std::string &st
     mStatusCallback = std::move(callback);
 }
 
+void VideoStreamInfo::setUiIdSuffix(const std::string &suffix)
+{
+    mImageDisplay.setTitle("Frame Render" + suffix);
+    mFrameDisplay.setTitle("Frame Display" + suffix);
+}
+
 void VideoStreamInfo::reportStatus(const std::string &status, ImU32 color)
 {
     if (mStatusCallback)

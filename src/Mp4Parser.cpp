@@ -49,7 +49,7 @@ Mp4ParserApp::Mp4ParserApp()
 
     enableStatusBar(true);
 
-    mFileSession = std::make_unique<Mp4FileSession>();
+    ensureBlankIfEmpty();
 
     addSetting(
         SettingValue::SettingBool, "ShowInHex", [](const void *val) { getAppConfigure().needShowInHex = *(bool *)val; },
@@ -97,8 +97,8 @@ Mp4ParserApp::Mp4ParserApp()
                 sampleType = ImGuiImageSampleType_Linear;
             }
             getAppConfigure().imageSampleType = (ImGuiImageSampleType)sampleType;
-            if (mFileSession)
-                mFileSession->videoStreamInfo().setImageSampleType(getAppConfigure().imageSampleType);
+            for (auto &session : mSessions)
+                session->videoStreamInfo().setImageSampleType(getAppConfigure().imageSampleType);
         },
         [](void *val) { *(int *)val = getAppConfigure().imageSampleType; });
 
@@ -108,16 +108,9 @@ Mp4ParserApp::Mp4ParserApp()
                 vector<FilterSpec> filter = {
                     {"*.mp4;*.MP4", "Mp4"}
                 };
-                string initDir;
-                if (mFileSession && !mFileSession->curFilePath().empty())
-                {
-                    fs::path filePath(utf8ToLocal(mFileSession->curFilePath()));
-                    if (fs::exists(filePath))
-                    {
-                        initDir = filePath.parent_path().string();
-                        Z_INFO("initDir: {}\n", initDir);
-                    }
-                }
+                string initDir = mLastOpenDir;
+                if (!initDir.empty())
+                    Z_INFO("initDir: {}\n", initDir);
                 string filePath = selectFile(filter, initDir);
                 if (filePath.empty())
                 {
@@ -130,16 +123,11 @@ Mp4ParserApp::Mp4ParserApp()
                 else
                 {
                     Z_INFO("Selected filename {}\n", filePath);
-                    mToParseFile = filePath;
+                    mPendingFiles.push_back(filePath);
                 }
             });
 
-    addMenu({"Menu", "Reset"},
-            [this]()
-            {
-                if (mFileSession)
-                    mFileSession->reset();
-            });
+    addMenu({"Menu", "Clear"}, [this]() { clearAllSessions(); });
 
     if (!getAppConfigure().saveFramePath.empty())
     {
@@ -168,18 +156,151 @@ Mp4ParserApp::Mp4ParserApp()
 
 Mp4ParserApp::~Mp4ParserApp() {}
 
-void Mp4ParserApp::openFile(const std::string &file)
+Mp4FileSession *Mp4ParserApp::activeSession()
 {
-    if (!mFileSession)
-        mFileSession = std::make_unique<Mp4FileSession>();
-    mFileSession->startParse(file);
+    if (mActiveSession >= mSessions.size())
+        return nullptr;
+    return mSessions[mActiveSession].get();
+}
+
+void Mp4ParserApp::removeEmptySessions()
+{
+    for (size_t i = mSessions.size(); i-- > 0;)
+    {
+        if (!mSessions[i]->isEmpty())
+            continue;
+        mSessions.erase(mSessions.begin() + (std::ptrdiff_t)i);
+        if (mActiveSession > i)
+            --mActiveSession;
+        else if (mActiveSession >= mSessions.size() && !mSessions.empty())
+            mActiveSession = mSessions.size() - 1;
+    }
+    if (mSessions.empty())
+        mActiveSession = 0;
+}
+
+void Mp4ParserApp::ensureBlankIfEmpty()
+{
+    if (!mSessions.empty())
+        return;
+    mSessions.push_back(std::make_unique<Mp4FileSession>());
+    mActiveSession  = 0;
+    mForceSelectTab = true;
+}
+
+void Mp4ParserApp::clearAllSessions()
+{
+    mSessions.clear();
+    mActiveSession  = 0;
+    mForceSelectTab = true;
+    ensureBlankIfEmpty();
+    setApplicationTitle(mApplicationName);
+    setStatus("");
+    setStatusProgressBar(false);
+}
+
+void Mp4ParserApp::closeSessionAt(size_t index)
+{
+    if (index >= mSessions.size())
+        return;
+
+    // Sole blank tab cannot be closed.
+    if (mSessions.size() == 1 && mSessions[0]->isEmpty())
+        return;
+
+    mSessions.erase(mSessions.begin() + (std::ptrdiff_t)index);
+    if (mActiveSession > index)
+        --mActiveSession;
+    else if (mActiveSession >= mSessions.size())
+        mActiveSession = mSessions.empty() ? 0 : mSessions.size() - 1;
+
+    ensureBlankIfEmpty();
+    mForceSelectTab = true;
+}
+
+static string normalizeFilePathKey(const string &path)
+{
+    if (path.empty())
+        return {};
+
+    std::error_code ec;
+    fs::path        p(path);
+    if (!fs::exists(p, ec))
+        p = fs::path(utf8ToLocal(path));
+
+    fs::path canon = fs::weakly_canonical(p, ec);
+    if (!ec)
+        p = canon;
+    else
+    {
+        fs::path abs = fs::absolute(p, ec);
+        if (!ec)
+            p = abs;
+    }
+    return p.lexically_normal().generic_string();
+}
+
+static bool sessionMatchesFile(Mp4FileSession &session, const string &file)
+{
+    const string key = normalizeFilePathKey(file);
+    if (key.empty())
+        return false;
+
+    auto &pd = session.parseData();
+    if (!pd.toParseFilePath.empty() && normalizeFilePathKey(pd.toParseFilePath) == key)
+        return true;
+    if (!pd.curFilePath.empty() && normalizeFilePathKey(pd.curFilePath) == key)
+        return true;
+    return false;
+}
+
+void Mp4ParserApp::openFiles(const std::vector<std::string> &files)
+{
+    if (files.empty())
+        return;
+
+    removeEmptySessions();
+
+    for (const auto &file : files)
+    {
+        fs::path filePath(utf8ToLocal(file));
+        if (fs::exists(filePath))
+            mLastOpenDir = filePath.parent_path().string();
+        else if (filePath.has_parent_path())
+            mLastOpenDir = filePath.parent_path().string();
+
+        size_t existing = mSessions.size();
+        for (size_t i = 0; i < mSessions.size(); ++i)
+        {
+            if (sessionMatchesFile(*mSessions[i], file))
+            {
+                existing = i;
+                break;
+            }
+        }
+        if (existing < mSessions.size())
+        {
+            mActiveSession = existing;
+            continue;
+        }
+
+        auto session = std::make_unique<Mp4FileSession>();
+        session->startParse(file);
+        mSessions.push_back(std::move(session));
+        mActiveSession = mSessions.size() - 1;
+    }
+
+    mForceSelectTab = true;
 }
 
 void Mp4ParserApp::transferCmdArgs(std::vector<std::string> &args)
 {
     if (args.size() > 1)
     {
-        openFile(args[1]);
+        vector<string> files;
+        for (size_t i = 1; i < args.size(); ++i)
+            files.push_back(args[i]);
+        openFiles(files);
     }
 }
 
@@ -187,7 +308,7 @@ void Mp4ParserApp::dropFile(const vector<string> &filesPath)
 {
     if (filesPath.empty())
         return;
-    mToParseFile = filesPath[0];
+    mPendingFiles.insert(mPendingFiles.end(), filesPath.begin(), filesPath.end());
 }
 
 void Mp4ParserApp::presetInternal()
@@ -254,8 +375,8 @@ void Mp4ParserApp::initSettingsWindowInternal()
         },
         [this]()
         {
-            if (mFileSession)
-                mFileSession->parseData().recreateDecoder();
+            for (auto &session : mSessions)
+                session->parseData().recreateDecoder();
         });
     addSettingWindowItemPath(category, "Save Frame Path", &getAppConfigure().saveFramePath,
                              SettingPathFlags_SelectDir | SettingPathFlags_CreateWhenNotExist);
@@ -273,8 +394,8 @@ void Mp4ParserApp::initSettingsWindowInternal()
     },
                               [this]()
                               {
-                                  if (mFileSession)
-                                      mFileSession->videoStreamInfo().setImageSampleType(getAppConfigure().imageSampleType);
+                                  for (auto &session : mSessions)
+                                      session->videoStreamInfo().setImageSampleType(getAppConfigure().imageSampleType);
                               });
 
     addSettingWindowItemBool({"Info"}, "More Debug Log", &getAppConfigure().needShowDebugLog);
@@ -299,22 +420,73 @@ bool Mp4ParserApp::renderUI()
         }
     }
 
-    if (!mToParseFile.empty())
+    if (!mPendingFiles.empty())
     {
-        openFile(mToParseFile);
-        mToParseFile.clear();
+        openFiles(mPendingFiles);
+        mPendingFiles.clear();
     }
 
-    if (mFileSession)
+    ensureBlankIfEmpty();
+
+    // Background parse progress for inactive tabs.
+    for (size_t i = 0; i < mSessions.size(); ++i)
     {
-        mFileSession->tick();
-        mFileSession->applyAppStatusBar(*this);
-        mFileSession->render();
+        if (i != mActiveSession)
+            mSessions[i]->tick();
     }
-    else
+
+    vector<size_t> closeList;
+    // Capture before the loop: BeginTabItem on the previously-selected tab would otherwise
+    // overwrite mActiveSession and skip SetSelected for the intended tab.
+    const size_t   forcedSelect = mForceSelectTab ? mActiveSession : (size_t)-1;
+    if (ImGui::BeginTabBar("FileSessions", ImGuiTabBarFlags_FittingPolicyScroll | ImGuiTabBarFlags_Reorderable
+                                               | ImGuiTabBarFlags_AutoSelectNewTabs))
+    {
+        for (size_t i = 0; i < mSessions.size(); ++i)
+        {
+            bool  open      = true;
+            // Only the sole blank tab has no close button.
+            bool  soleBlank = mSessions.size() == 1 && mSessions[i]->isEmpty();
+            bool *pOpen     = soleBlank ? nullptr : &open;
+
+            ImGuiTabItemFlags flags = 0;
+            if (i == forcedSelect)
+                flags |= ImGuiTabItemFlags_SetSelected;
+
+            string label = mSessions[i]->tabLabel();
+            if (ImGui::BeginTabItem(label.c_str(), pOpen, flags))
+            {
+                mActiveSession = i;
+                // On the force-select frame, an earlier still-selected tab may also return true
+                // before SetSelected is applied to the target; only render the intended one.
+                if (forcedSelect == (size_t)-1 || i == forcedSelect)
+                {
+                    mSessions[i]->tick();
+                    mSessions[i]->applyAppStatusBar(*this);
+                    if (mSessions[i]->isEmpty())
+                        setApplicationTitle(mApplicationName);
+                    else
+                        setApplicationTitle(mSessions[i]->displayName());
+                    mSessions[i]->render();
+                }
+                ImGui::EndTabItem();
+            }
+
+            if (pOpen && !open)
+                closeList.push_back(i);
+        }
+        ImGui::EndTabBar();
+    }
+    mForceSelectTab = false;
+
+    for (auto it = closeList.rbegin(); it != closeList.rend(); ++it)
+        closeSessionAt(*it);
+
+    if (!activeSession())
     {
         setStatus("");
         setStatusProgressBar(false);
+        setApplicationTitle(mApplicationName);
     }
 
     return justClosed();
@@ -322,7 +494,7 @@ bool Mp4ParserApp::renderUI()
 
 void Mp4ParserApp::exitInternal()
 {
-    mFileSession.reset();
+    mSessions.clear();
 }
 
 void *Mp4ParserApp::getIconHandle()
