@@ -9,6 +9,7 @@
 
 #include "ImGuiTools.h"
 #include "ImGuiWindow.h"
+#include "Mp4ParseData.h"
 #include "Mp4Types.h"
 #include "imgui.h"
 
@@ -46,6 +47,8 @@ class VideoStreamInfo
 public:
     VideoStreamInfo();
     virtual ~VideoStreamInfo();
+    void setParseData(std::shared_ptr<Mp4ParseData> parseData);
+    void setStatusCallback(std::function<void(const std::string &status, ImU32 color)> callback);
     bool show();
     void resetData();
     void cancelDecode();
@@ -54,6 +57,9 @@ public:
     void setImageSampleType(ImGui::ImGuiImageSampleType sampleType);
 
 private:
+    Mp4ParseData &parseData();
+
+    void  reportStatus(const std::string &status, ImU32 color = 0);
     void  updateData();
     bool  drawHistogram(bool updateScroll);
     void  updateCurrFrameInfo();
@@ -70,6 +76,9 @@ private:
 
 private:
     struct VideoDecodeWorker;
+    std::function<void(const std::string &status, ImU32 color)> mStatusCallback;
+
+    std::shared_ptr<Mp4ParseData>      mParseData;
     std::unique_ptr<VideoDecodeWorker> mDecodeWorker;
 
     std::map<unsigned int /* trackIdx */, uint32_t /* frameIdx sort by pts */> mCurSelectFrame;

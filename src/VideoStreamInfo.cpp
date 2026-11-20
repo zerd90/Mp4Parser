@@ -117,13 +117,13 @@ void PlayProgressBar::show()
 
 void VideoStreamInfo::updateCurrFrameInfo()
 {
-    if (!getMp4DataShare().dataAvailable)
+    if (!parseData().dataAvailable)
     {
         mCurrentFrameInfo.reset();
         return;
     }
-    auto &samples = getMp4DataShare().tracksInfo[mCurSelectTrack].mediaInfo->samplesInfo;
-    auto &ptsList = getMp4DataShare().tracksFramePtsList[mCurSelectTrack];
+    auto &samples = parseData().tracksInfo[mCurSelectTrack].mediaInfo->samplesInfo;
+    auto &ptsList = parseData().tracksFramePtsList[mCurSelectTrack];
     if (ptsList.empty())
     {
         mCurrentFrameInfo.reset();
@@ -253,7 +253,7 @@ namespace
 
 struct VideoStreamInfo::VideoDecodeWorker
 {
-    VideoDecodeWorker()
+    explicit VideoDecodeWorker(std::shared_ptr<Mp4ParseData> parseData) : mParseData(std::move(parseData))
     {
         mThread = std::thread([this]() { loop(); });
     }
@@ -271,6 +271,8 @@ struct VideoStreamInfo::VideoDecodeWorker
         if (mThread.joinable())
             mThread.join();
     }
+
+    Mp4ParseData &parseData() { return *mParseData; }
 
     void cancel()
     {
@@ -410,7 +412,7 @@ private:
             }
 
             uint32_t sampleIdx = 0;
-            if (!getMp4DataShare().sampleIndexForPlayIndex(track, playIdx, sampleIdx))
+            if (!parseData().sampleIndexForPlayIndex(track, playIdx, sampleIdx))
             {
                 std::lock_guard<std::mutex> lock(mMu);
                 if (epoch == mEpoch.load(std::memory_order_acquire))
@@ -419,7 +421,7 @@ private:
             }
 
             MyAVFrame frame;
-            int       ret = getMp4DataShare().decodeFrameAt(track, sampleIdx, frame, supportFormats, &mEpoch, epoch);
+            int       ret = parseData().decodeFrameAt(track, sampleIdx, frame, supportFormats, &mEpoch, epoch);
             if (ret != 0)
             {
                 if (ret < 0)
@@ -451,17 +453,18 @@ private:
         }
     }
 
-    std::thread                mThread;
-    std::mutex                 mMu;
-    std::condition_variable    mCv;
-    std::atomic<uint32_t>      mEpoch{1};
-    bool                       mStop   = false;
-    bool                       mPaused = true;
-    uint32_t                   mTrack  = 0;
-    uint32_t                   mAnchor = 0;
-    std::vector<uint32_t>      mWanted;
-    std::vector<uint32_t>      mFailed;
-    std::deque<PresentedImage> mReady;
+    std::shared_ptr<Mp4ParseData> mParseData;
+    std::thread                   mThread;
+    std::mutex                    mMu;
+    std::condition_variable       mCv;
+    std::atomic<uint32_t>         mEpoch{1};
+    bool                          mStop   = false;
+    bool                          mPaused = true;
+    uint32_t                      mTrack  = 0;
+    uint32_t                      mAnchor = 0;
+    std::vector<uint32_t>         mWanted;
+    std::vector<uint32_t>         mFailed;
+    std::deque<PresentedImage>    mReady;
 };
 
 static uint32_t getNextIFrame(const std::vector<uint32_t> &iFrameList, uint32_t curFrame);
@@ -507,7 +510,7 @@ bool VideoStreamInfo::presentReadyFrame()
     mPresentedPlayIdx = image.playIdx;
     notePresentedFrame();
     if (!mIsPlaying)
-        SET_APPLICATION_STATUS("Frame %u", image.playIdx + 1);
+        reportStatus(Log::format("Frame {}", image.playIdx + 1));
     return true;
 }
 
@@ -574,6 +577,7 @@ VideoStreamInfo::VideoStreamInfo()
     mFrameRateCombo.setLabelPosition(true);
     mFrameRateCombo.setGetComboItemsCallback(fillFrameRateComboItems);
     mFrameRateCombo.addComboFlag(ImGuiComboFlags_WidthFitPreview);
+    // Decode worker is created in setParseData() once session parse data is attached.
     {
         float displayHz                  = ImGui::getDisplayRefreshRate();
         getAppConfigure().playFrameRate  = clampFrameRateToDisplay(getAppConfigure().playFrameRate, displayHz);
@@ -591,19 +595,42 @@ VideoStreamInfo::VideoStreamInfo()
             mSelectChanged = true;
         },
         [this]() -> float { return (float)mCurSelectFrame[mCurSelectTrack] / mTotalVideoFrameCount; });
+}
 
-    mDecodeWorker = std::make_unique<VideoDecodeWorker>();
+void VideoStreamInfo::setParseData(std::shared_ptr<Mp4ParseData> parseData)
+{
+    cancelDecode();
+    mDecodeWorker.reset();
+    mParseData = std::move(parseData);
+    if (mParseData)
+        mDecodeWorker = std::make_unique<VideoDecodeWorker>(mParseData);
+}
+
+void VideoStreamInfo::setStatusCallback(std::function<void(const std::string &status, ImU32 color)> callback)
+{
+    mStatusCallback = std::move(callback);
+}
+
+void VideoStreamInfo::reportStatus(const std::string &status, ImU32 color)
+{
+    if (mStatusCallback)
+        mStatusCallback(status, color);
+}
+
+Mp4ParseData &VideoStreamInfo::parseData()
+{
+    return *mParseData;
 }
 
 int VideoStreamInfo::seekToFrame(uint32_t frameIdx, bool seekToIFrame)
 {
-    auto ptsList = getMp4DataShare().tracksFramePtsList.find(mCurSelectTrack);
-    if (ptsList == getMp4DataShare().tracksFramePtsList.end() || frameIdx >= ptsList->second.size())
+    auto ptsList = parseData().tracksFramePtsList.find(mCurSelectTrack);
+    if (ptsList == parseData().tracksFramePtsList.end() || frameIdx >= ptsList->second.size())
         return -1;
 
     if (seekToIFrame)
     {
-        auto &samples = getMp4DataShare().tracksInfo[mCurSelectTrack].mediaInfo->samplesInfo;
+        auto &samples = parseData().tracksInfo[mCurSelectTrack].mediaInfo->samplesInfo;
         auto &pts     = ptsList->second;
         for (uint32_t i = frameIdx;; --i)
         {
@@ -632,7 +659,7 @@ bool VideoStreamInfo::drawHistogram(bool updateScroll)
 {
 
     bool frameSelectChanged = false;
-    if (!getMp4DataShare().dataAvailable)
+    if (!parseData().dataAvailable)
         return frameSelectChanged;
 
     ImGui::BeginChild("HistRender", ImVec2(mHistogramSize.x, mHistogramSize.y), 0);
@@ -701,20 +728,20 @@ bool VideoStreamInfo::drawHistogram(bool updateScroll)
     ImGui::BeginChild("HistRender##Real", ImVec2(0, -scrollbar_size));
     mHistogramStartIdx = (uint32_t)mHistogramScrollPos;
     mHistogramEndIdx   = (uint32_t)MIN(mTotalVideoFrameCount - 1, mHistogramStartIdx + showCols - 1);
-    auto &samples      = getMp4DataShare().tracksInfo[mCurSelectTrack].mediaInfo->samplesInfo;
+    auto &samples      = parseData().tracksInfo[mCurSelectTrack].mediaInfo->samplesInfo;
 
     for (uint32_t frameIdx = mHistogramStartIdx; frameIdx <= mHistogramEndIdx; frameIdx++)
     {
-        int               realFrameIdx = getMp4DataShare().tracksFramePtsList[mCurSelectTrack][frameIdx];
+        int               realFrameIdx = parseData().tracksFramePtsList[mCurSelectTrack][frameIdx];
         H26X_FRAME_TYPE_E frameType    = samples[realFrameIdx].frameType;
         uint64_t          frameSize    = samples[realFrameIdx].sampleSize;
         ImVec2            colSize;
         if (getAppConfigure().logarithmicAxis)
-            colSize = ImVec2(histColWidth, logf((float)frameSize) * histDrawHeightMax
-                                               / logf((float)getMp4DataShare().tracksMaxSampleSize[mCurSelectTrack])
-                                               * mHistogramHeightScale);
+            colSize =
+                ImVec2(histColWidth, logf((float)frameSize) * histDrawHeightMax
+                                         / logf((float)parseData().tracksMaxSampleSize[mCurSelectTrack]) * mHistogramHeightScale);
         else
-            colSize = ImVec2(histColWidth, frameSize * histDrawHeightMax / getMp4DataShare().tracksMaxSampleSize[mCurSelectTrack]
+            colSize = ImVec2(histColWidth, frameSize * histDrawHeightMax / parseData().tracksMaxSampleSize[mCurSelectTrack]
                                                * mHistogramHeightScale);
         ImVec2 colPos = ImVec2((frameIdx - mHistogramScrollPos) * histColWidth, histDrawHeightMax - colSize.y);
         colPos += mHistogramPos;
@@ -870,7 +897,7 @@ bool VideoStreamInfo::showHistogramAndFrameInfo(bool updateScroll)
 #define ITEM_SPACING (5)
     mSideBarPos   = mWinPos + ImVec2{ITEM_SPACING, ITEM_SPACING};
     mSideBarWidth = mButtonSize.x
-                  + ImGui::CalcTextSize(std::to_string(getMp4DataShare().tracksMaxSampleSize[mCurSelectTrack]).c_str()).x
+                  + ImGui::CalcTextSize(std::to_string(parseData().tracksMaxSampleSize[mCurSelectTrack]).c_str()).x
                   + ITEM_SPACING;
 
     mBottomBarHeight = mButtonSize.y + textHeight + ITEM_SPACING * 3;
@@ -891,7 +918,7 @@ bool VideoStreamInfo::showHistogramAndFrameInfo(bool updateScroll)
             mHistogramHeightScale += 0.1f;
             if (mHistogramHeightScale > HIST_H_MAX_SCALE)
                 mHistogramHeightScale = HIST_H_MAX_SCALE;
-            mHistogramMaxSize = (uint64_t)(getMp4DataShare().tracksMaxSampleSize[mCurSelectTrack] / mHistogramHeightScale);
+            mHistogramMaxSize = (uint64_t)(parseData().tracksMaxSampleSize[mCurSelectTrack] / mHistogramHeightScale);
         }
     }
     mButtonSize = ImGui::GetItemRectSize();
@@ -906,7 +933,7 @@ bool VideoStreamInfo::showHistogramAndFrameInfo(bool updateScroll)
             mHistogramHeightScale -= 0.1f;
             if (mHistogramHeightScale < HIST_H_MIN_SCALE)
                 mHistogramHeightScale = HIST_H_MIN_SCALE;
-            mHistogramMaxSize = (uint64_t)(getMp4DataShare().tracksMaxSampleSize[mCurSelectTrack] / mHistogramHeightScale);
+            mHistogramMaxSize = (uint64_t)(parseData().tracksMaxSampleSize[mCurSelectTrack] / mHistogramHeightScale);
         }
     }
 
@@ -916,7 +943,7 @@ bool VideoStreamInfo::showHistogramAndFrameInfo(bool updateScroll)
     if (mHeightScaleResetButton.isClicked())
     {
         mHistogramHeightScale = 1;
-        mHistogramMaxSize     = getMp4DataShare().tracksMaxSampleSize[mCurSelectTrack];
+        mHistogramMaxSize     = parseData().tracksMaxSampleSize[mCurSelectTrack];
     }
 
     ImVec2 textPos = mHeightScaleUpButton.itemPos()
@@ -991,12 +1018,12 @@ bool VideoStreamInfo::showHistogramAndFrameInfo(bool updateScroll)
     ImGui::SetCursorScreenPos(mWidthScaleUpButton.itemPos() - ImVec2(mHistMoveRightButton.itemSize().x + ITEM_SPACING, 0));
     mHistMoveRightButton.showDisabled(mHistogramEndIdx >= mTotalVideoFrameCount - 1);
 
-    if (getMp4DataShare().videoTracksIdx.size() > 1)
+    if (parseData().videoTracksIdx.size() > 1)
     {
         if (ImGui::BeginPopupContextWindow("Select Track", ImGuiPopupFlags_MouseButtonRight))
         {
             int newSelectTrackIdx = -1;
-            for (auto &trackIdx : getMp4DataShare().videoTracksIdx)
+            for (auto &trackIdx : parseData().videoTracksIdx)
             {
                 string trackName = "Track " + std::to_string(trackIdx);
                 if (ImGui::MenuItem(trackName.c_str(), nullptr, mCurSelectTrack == trackIdx))
@@ -1044,11 +1071,11 @@ uint32_t getPrevIFrame(const std::vector<uint32_t> &iFrameList, uint32_t curFram
 
 void VideoStreamInfo::submitDecodeRequest()
 {
-    if (!mDecodeWorker || getMp4DataShare().videoTracksIdx.empty())
+    if (!mDecodeWorker || parseData().videoTracksIdx.empty())
         return;
 
-    auto ptsList = getMp4DataShare().tracksFramePtsList.find(mCurSelectTrack);
-    if (ptsList == getMp4DataShare().tracksFramePtsList.end() || ptsList->second.empty())
+    auto ptsList = parseData().tracksFramePtsList.find(mCurSelectTrack);
+    if (ptsList == parseData().tracksFramePtsList.end() || ptsList->second.empty())
         return;
 
     uint32_t count = (uint32_t)ptsList->second.size();
@@ -1069,7 +1096,7 @@ void VideoStreamInfo::submitDecodeRequest()
             uint32_t next = n;
             if (getAppConfigure().onlyPlayIFrame)
             {
-                auto &iFrames = getMp4DataShare().tracksIFrameList[mCurSelectTrack];
+                auto &iFrames = parseData().tracksIFrameList[mCurSelectTrack];
                 if (iFrames.empty() || n >= iFrames.back())
                     break;
                 next = getNextIFrame(iFrames, n);
@@ -1093,8 +1120,8 @@ void VideoStreamInfo::submitDecodeRequest()
 
 bool VideoStreamInfo::show()
 {
-    if (getMp4DataShare().videoTracksIdx.empty() || getMp4DataShare().tracksFramePtsList[mCurSelectTrack].empty()
-        || (getMp4DataShare().isRunning() && OPERATION_PARSE_FILE == getMp4DataShare().getCurrentOperation()))
+    if (parseData().videoTracksIdx.empty() || parseData().tracksFramePtsList[mCurSelectTrack].empty()
+        || (parseData().isRunning() && OPERATION_PARSE_FILE == parseData().getCurrentOperation()))
         return false;
 
     ImVec2 contentRegion = ImGui::GetContentRegionAvail();
@@ -1106,8 +1133,8 @@ bool VideoStreamInfo::show()
     bool selectFrame   = false;
     bool frameShown    = mPresentedTrack == mCurSelectTrack && mPresentedPlayIdx == mCurSelectFrame[mCurSelectTrack];
 
-    auto    &ptsList    = getMp4DataShare().tracksFramePtsList[mCurSelectTrack];
-    auto    &iFrames    = getMp4DataShare().tracksIFrameList[mCurSelectTrack];
+    auto    &ptsList    = parseData().tracksFramePtsList[mCurSelectTrack];
+    auto    &iFrames    = parseData().tracksIFrameList[mCurSelectTrack];
     uint32_t frameCount = (uint32_t)ptsList.size();
 
     if (mIsPlaying && mDecodeWorker)
@@ -1258,7 +1285,7 @@ bool VideoStreamInfo::show()
     submitDecodeRequest();
     bool presented = presentReadyFrame();
     if ((selectFrame || mSelectChanged) && !presented)
-        SET_APPLICATION_STATUS("Decoding Frame %u", mCurSelectFrame[mCurSelectTrack] + 1);
+        reportStatus(Log::format("Decoding Frame {}", mCurSelectFrame[mCurSelectTrack] + 1));
 
     bool frameChanged = mSelectChanged || selectFrame || playNextFrame || presented;
     mSelectChanged    = false;
@@ -1275,10 +1302,10 @@ void VideoStreamInfo::resetData()
 {
     mCurSelectTrack = 0;
     mCurSelectFrame.clear();
-    if (!getMp4DataShare().videoTracksIdx.empty())
+    if (!parseData().videoTracksIdx.empty())
     {
-        mCurSelectTrack = getMp4DataShare().videoTracksIdx[0];
-        for (auto &trackIdx : getMp4DataShare().videoTracksIdx)
+        mCurSelectTrack = parseData().videoTracksIdx[0];
+        for (auto &trackIdx : parseData().videoTracksIdx)
         {
             mCurSelectFrame[trackIdx] = 0;
         }
@@ -1296,14 +1323,14 @@ void VideoStreamInfo::updateData()
     if (mDecodeWorker)
         mDecodeWorker->cancel();
 
-    if (getMp4DataShare().videoTracksIdx.empty())
+    if (parseData().videoTracksIdx.empty())
         return;
 
-    auto &samples = getMp4DataShare().tracksInfo[mCurSelectTrack].mediaInfo->samplesInfo;
+    auto &samples = parseData().tracksInfo[mCurSelectTrack].mediaInfo->samplesInfo;
 
     mTotalVideoFrameCount = (uint32_t)samples.size();
 
-    mHistogramMaxSize = getMp4DataShare().tracksMaxSampleSize[mCurSelectTrack];
+    mHistogramMaxSize = parseData().tracksMaxSampleSize[mCurSelectTrack];
 
     mIsPlaying = false;
 
@@ -1405,10 +1432,9 @@ void VideoStreamInfo::showFrameDisplay()
     mPrevFrameButton.showDisabled(mCurSelectFrame[mCurSelectTrack] <= 0);
     SameLine();
     mNextFrameButton.showDisabled(mCurSelectFrame[mCurSelectTrack]
-                                  >= getMp4DataShare().tracksInfo[mCurSelectTrack].mediaInfo->sampleCount - 1);
+                                  >= parseData().tracksInfo[mCurSelectTrack].mediaInfo->sampleCount - 1);
     SameLine();
-    mNextIFrameButton.showDisabled(mCurSelectFrame[mCurSelectTrack]
-                                   >= getMp4DataShare().tracksIFrameList[mCurSelectTrack].back());
+    mNextIFrameButton.showDisabled(mCurSelectFrame[mCurSelectTrack] >= parseData().tracksIFrameList[mCurSelectTrack].back());
 
     SameLine();
     {
@@ -1466,13 +1492,20 @@ void VideoStreamInfo::showFrameDisplay()
 int VideoStreamInfo::saveFrameToFile()
 {
     auto frameIdx = mCurSelectFrame[mCurSelectTrack];
-    auto ptsList  = getMp4DataShare().tracksFramePtsList.find(mCurSelectTrack);
-    if (ptsList == getMp4DataShare().tracksFramePtsList.end() || frameIdx >= ptsList->second.size())
+    auto ptsList  = parseData().tracksFramePtsList.find(mCurSelectTrack);
+    if (ptsList == parseData().tracksFramePtsList.end() || frameIdx >= ptsList->second.size())
+    {
+        reportStatus("Save frame failed", IM_COL32(255, 0, 0, 255));
         return -1;
+    }
 
     auto realIdx = ptsList->second[frameIdx];
-
-    return getMp4DataShare().saveFrameToFile(mCurSelectTrack, realIdx);
+    int  ret     = parseData().saveFrameToFile(mCurSelectTrack, realIdx);
+    if (ret < 0)
+        reportStatus("Save frame failed", IM_COL32(255, 0, 0, 255));
+    else
+        reportStatus(Log::format("Frame {} saved", frameIdx + 1));
+    return ret;
 }
 
 void VideoStreamInfo::setImageSampleType(ImGui::ImGuiImageSampleType sampleType)

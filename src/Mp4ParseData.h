@@ -20,8 +20,9 @@ struct BoxInfo
     std::shared_ptr<Mp4BoxData> pdata = nullptr;
 
     // Position In File
-    ImS64 boxPosition = 0;
-    ImS64 boxSize     = 0;
+    ImS64       boxPosition = 0;
+    ImS64       boxSize     = 0;
+    std::string sourceFilePath;
 
     std::unique_ptr<uint8_t[]> buffer = nullptr;
 
@@ -150,5 +151,4 @@ private:
     std::vector<FrameCacheData> mDecodeFrameCache; // cache decoded frames as jpeg
 };
 
-Mp4ParseData &getMp4DataShare();
 #endif

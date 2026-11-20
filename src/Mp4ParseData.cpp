@@ -5,7 +5,6 @@
 #include "lz4.h"
 
 #include "ImGuiCommonTools.h"
-#include "ImGuiBaseTypes.h"
 #include "logger.h"
 
 #include "ImGuiApplication.h"
@@ -17,32 +16,17 @@ extern "C"
 #include <libavutil/pixdesc.h>
 }
 
-using std::shared_ptr;
 using std::string;
 using std::vector;
 namespace fs = std::filesystem;
 
 using namespace ImGui;
 
-StdMutex                 gDatalock;
-shared_ptr<Mp4ParseData> gDataShare = nullptr;
-
 AppConfigures gAppConfig;
 
 AppConfigures &getAppConfigure()
 {
     return gAppConfig;
-}
-
-Mp4ParseData &getMp4DataShare()
-{
-    if (nullptr == gDataShare)
-    {
-        StdMutexGuard locker(gDatalock);
-        if (!gDataShare)
-            gDataShare = std::make_shared<Mp4ParseData>();
-    }
-    return *gDataShare;
 }
 
 int getCachedFrame(FrameCacheData &cacheData, MyAVFrame &frame)
@@ -578,7 +562,6 @@ void Mp4ParseData::run()
         {
             Z_ERR("parse fail\n");
             string err = mParser->getErrorMessage();
-            gUserApp->setStatus(err);
             while (!err.empty())
             {
                 ADD_APPLICATION_LOG("%s\n", err.c_str());
@@ -878,7 +861,7 @@ int Mp4ParseData::saveFrameToFile(uint32_t trackIdx, uint32_t frameIdx)
     fwrite(jpegData.get(), 1, jpegSize, fp);
     fclose(fp);
 
-    SET_APPLICATION_STATUS("Save Frame To %s", filePath.c_str());
+    ADD_APPLICATION_LOG("Save Frame To %s\n", filePath.c_str());
 
     return 0;
 }
