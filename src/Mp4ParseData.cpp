@@ -556,11 +556,12 @@ void Mp4ParseData::run()
     if (OPERATION_PARSE_FILE == mOperation)
     {
         string filePath = utf8ToLocal(toParseFilePath);
-        mParser->parse(filePath);
+        // The application decodes samples after parsing, so keep the source file open.
+        mParser->parse(filePath, false);
 
-        if (!mParser->isParseSuccess())
+        if (!mParser->isParseSuccess() || !mParser->isMediaAvailable())
         {
-            Z_ERR("parse fail\n");
+            Z_ERR("parse or media data unavailable\n");
             string err = mParser->getErrorMessage();
             while (!err.empty())
             {
