@@ -1021,7 +1021,9 @@ void Mp4FileSession::updateBoxDataTables(uint64_t boxIdx, const string &key, con
         for (size_t item_idx = 0; item_idx < value.size(); item_idx++)
         {
             string subKey   = value.kvGetKey(item_idx);
-            auto   subValue = value.kvGetValue(key);
+            auto   subValue = value.kvGetValue(subKey);
+            if (subValue == nullptr)
+                continue;
             updateBoxDataTables(boxIdx, subKey, *subValue);
         }
     }
@@ -1055,8 +1057,10 @@ void Mp4FileSession::updateBoxDataTables(const BoxInfo &box)
     for (uint64_t item_idx = 0; item_idx < box.pdata->size(); item_idx++)
     {
         string key   = box.pdata->kvGetKey(item_idx);
-        auto  &value = *box.pdata->kvGetValue(key);
-        updateBoxDataTables(box.box_index, key, value);
+        auto   value = box.pdata->kvGetValue(key);
+        if (value == nullptr)
+            continue;
+        updateBoxDataTables(box.box_index, key, *value);
     }
     for (auto &sub_box : box.sub_list)
     {
